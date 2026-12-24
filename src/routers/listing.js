@@ -7,12 +7,14 @@ const validObjectId = require("../middleware/validObjectId");
 const addImages = require("../middleware/addImages");
 const validateListing = require("../middleware/validateListing");
 const isAuthenticated = require("../middleware/isAuthenticated");
+const optionalAuth = require("../middleware/optionalAuth");
 const addFormData = multer();
 
 const router = Router();
 
 // Public route: guests can browse the listing list without logging in
-router.get("/", listingController.getAll);
+// (a logged-in user is recognised, to hide listings they were declined from)
+router.get("/", optionalAuth, listingController.getAll);
 
 // Every route below this line requires a valid token
 router.use(isAuthenticated);
@@ -51,7 +53,15 @@ router.post(
 
 router.post("/:id/agree", validObjectId, listingController.agree);
 
-router.post("/:id/disagree", validObjectId, listingController.disagree);
+router.post(
+  "/:id/reschedule",
+  validObjectId,
+  addFormData.none(),
+  sanitizeBody,
+  listingController.reschedule,
+);
+
+router.post("/:id/decline", validObjectId, listingController.decline);
 
 router.post("/:id/reset", validObjectId, listingController.reset);
 

@@ -27,7 +27,14 @@ const listingSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ["AVAILABLE", "INTERESTED", "SCHEDULED", "AGREED", "FLUSHED"],
+      enum: [
+        "AVAILABLE",
+        "INTERESTED",
+        "SCHEDULED",
+        "RESCHEDULED",
+        "AGREED",
+        "FLUSHED",
+      ],
       required: true,
     },
     owner: {
@@ -41,6 +48,17 @@ const listingSchema = new Schema(
     suggestion: {
       type: suggestionSchema,
       required: false,
+    },
+    // buyers whose request the owner declined; they no longer see this listing
+    declinedBy: {
+      type: [{ type: Types.ObjectId, ref: "User" }],
+      default: [],
+    },
+    // why the buyer asked for another pickup time (set while RESCHEDULED)
+    rescheduleReason: {
+      type: String,
+      trim: true,
+      maxLength: [255, "Reason must be 255 characters or fewer"],
     },
   },
   {

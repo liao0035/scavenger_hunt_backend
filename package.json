@@ -27,9 +27,11 @@
   },
   "scripts": {
     "dev": "nodemon src/index.js",
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "test": "node --test \"test/**/*.test.js\""
   },
   "devDependencies": {
+    "mongodb-memory-server-core": "^12.1.0",
     "yarn": "^1.22.22"
   }
 }

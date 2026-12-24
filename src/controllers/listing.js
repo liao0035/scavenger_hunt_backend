@@ -33,11 +33,12 @@ const create = async (req, res, next) => {
 };
 
 /* GET ALL: gets all the listing (from all users)
-+ searches based on query string if query is passed in */
++ searches based on query string if query is passed in
++ hides the listings the logged-in user was declined from */
 const getAll = async (req, res, next) => {
   try {
     // const searchQuery = req.query.q;
-    const listings = await listingService.getAll(req.query);
+    const listings = await listingService.getAll(req.query, req.user?.id);
 
     res.status(200).json({
       data: listings,
@@ -115,7 +116,7 @@ const update = async (req, res, next) => {
   }
 };
 
-/* DELETE ONE: deleted one listing (by id) */
+/* DELETE ONE: deleted one listing (by id), only while it is AVAILABLE */
 const deleteOne = async (req, res, next) => {
   try {
     const flushedListing = await listingService.deleteOne(
@@ -132,7 +133,7 @@ const deleteOne = async (req, res, next) => {
 
 /***********  BUYER & SELLER FLOW *************/
 
-/* INTERESTED: initiated by the buyer 
+/* INTERESTED: initiated by the buyer
 - lets seller know they are interested
 - sets listing status to INTERESTED */
 const interested = async (req, res, next) => {
@@ -147,8 +148,9 @@ const interested = async (req, res, next) => {
   }
 };
 
-/* SUGGEST: initiated by the seller 
+/* SUGGEST: initiated by the seller
 - adds address + suggests a date & time
+- works from INTERESTED, and from RESCHEDULED (a new time after a request)
 - sets listing status to SCHEDULED */
 const suggest = async (req, res, next) => {
   try {
@@ -167,7 +169,7 @@ const suggest = async (req, res, next) => {
   }
 };
 
-/* AGREE: initiated by the buyer 
+/* AGREE: initiated by the buyer
 - agrees to the seller's suggestion
 - sets listing status to AGREED */
 const agree = async (req, res, next) => {
@@ -182,12 +184,17 @@ const agree = async (req, res, next) => {
   }
 };
 
-/* DISAGREE: initiated by the buyer 
-- disagrees to the seller's suggestion
-- sets listing status back to INTERESTED */
-const disagree = async (req, res, next) => {
+/* RESCHEDULE: initiated by the buyer
+- asks the seller for another pickup time and gives a reason
+- sets listing status to RESCHEDULED */
+const reschedule = async (req, res, next) => {
   try {
-    const listing = await listingService.disagree(req.params.id, req.user.id);
+    const { reason } = req.sanitizedBody;
+    const listing = await listingService.reschedule(
+      req.params.id,
+      req.user.id,
+      reason,
+    );
 
     res.status(200).json({
       data: listing,
@@ -197,7 +204,24 @@ const disagree = async (req, res, next) => {
   }
 };
 
-/* RESET: initiated by either buyer or seller
+/* DECLINE: initiated by the seller
+- turns down the buyer's request (or reschedule request)
+- that buyer no longer sees the listing, everyone else still does
+- sets listing status back to AVAILABLE */
+const decline = async (req, res, next) => {
+  try {
+    const listing = await listingService.decline(req.params.id, req.user.id);
+
+    res.status(200).json({
+      data: listing,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/* RESET: initiated by the buyer
+- cancels their own request while it is still INTERESTED
 - sets listing status back to AVAILABLE */
 const reset = async (req, res, next) => {
   try {
@@ -236,7 +260,8 @@ module.exports = {
   interested,
   suggest,
   agree,
-  disagree,
+  reschedule,
+  decline,
   reset,
   flush,
 };

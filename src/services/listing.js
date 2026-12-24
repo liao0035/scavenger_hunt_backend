@@ -6,6 +6,21 @@ const {
 const Listing = require("../models/Listing");
 const imageService = require("./images");
 
+// fields that only the owner and the current buyer may see
+const PRIVATE_FIELDS = [
+  "buyer",
+  "location",
+  "suggestion",
+  "rescheduleReason",
+  "declinedBy",
+];
+
+const omitPrivate = (listing) => {
+  const publicPart = { ...listing };
+  for (const field of PRIVATE_FIELDS) delete publicPart[field];
+  return publicPart;
+};
+
 const create = async (body, files) => {
   console.log("this is the owner", body.owner);
   const urls = await imageService.uploadMany(files);
@@ -17,7 +32,7 @@ const create = async (body, files) => {
   return newListing;
 };
 
-const getAll = async (reqQuery) => {
+const getAll = async (reqQuery, userId) => {
   const searchQuery = reqQuery.q;
   const distance = reqQuery.distance;
   const show_taken = reqQuery.show_taken;
@@ -28,6 +43,11 @@ const getAll = async (reqQuery) => {
     filter = { status: { $ne: "FLUSHED" } };
   } else {
     filter = { status: "AVAILABLE" };
+  }
+
+  // a logged-in user never sees a listing whose owner declined their request
+  if (userId) {
+    filter.declinedBy = { $ne: userId };
   }
 
   if (distance && coordinates[0] && coordinates[1]) {
@@ -54,7 +74,9 @@ const getAll = async (reqQuery) => {
     .populate("owner")
     .select("-location")
     .select("-suggestion")
-    .select("-buyer");
+    .select("-buyer")
+    .select("-declinedBy")
+    .select("-rescheduleReason");
 
   return allListing;
 };
@@ -70,26 +92,43 @@ const getById = async (listingId, userId) => {
 
   const isBuyer = listing.buyer && listing.buyer._id.toString() === userId;
   const isSeller = listing.owner._id.toString() === userId;
+  // only the declined user learns about it; nobody sees who was declined
+  const declined = (listing.declinedBy || []).some(
+    (id) => id.toString() === userId,
+  );
 
   if (!isBuyer && !isSeller) {
     listing = await Listing.findById(listingId)
-      .select("-buyer -location -suggestion")
+      .select("-buyer -location -suggestion -rescheduleReason -declinedBy")
       .populate("owner", "-googleId")
       .lean();
   }
 
-  return listing;
+  delete listing.declinedBy;
+  return { ...listing, declined };
 };
 
 const getMine = async (userId) => {
-  const listing = await Listing.find({
-    $or: [{ owner: userId }, { buyer: userId }],
+  const listings = await Listing.find({
+    $or: [{ owner: userId }, { buyer: userId }, { declinedBy: userId }],
   })
     .populate("buyer", "-googleId")
     .populate("owner", "-googleId")
     .lean();
 
-  return listing;
+  return listings.map((listing) => {
+    const isSeller = listing.owner?._id.toString() === userId;
+    const isBuyer = listing.buyer?._id.toString() === userId;
+    const declined = (listing.declinedBy || []).some(
+      (id) => id.toString() === userId,
+    );
+
+    // a declined user is no longer part of the deal, so only the public part
+    const visible = isSeller || isBuyer ? { ...listing } : omitPrivate(listing);
+    delete visible.declinedBy;
+
+    return { ...visible, declined };
+  });
 };
 
 const replace = async (listingId, userId, body, files) => {
@@ -137,6 +176,9 @@ const deleteOne = async (listingId, userId) => {
     throw new NotFoundError(`listing with id ${listingId} not found`);
   if (foundListing.owner._id.toString() !== userId)
     throw new ForbiddenError("This is not your listing!!");
+  // a listing in the middle of a pickup deal must not disappear on the buyer
+  if (foundListing.status !== "AVAILABLE")
+    throw new BadRequestError("Only an available listing can be deleted.");
 
   await Listing.deleteOne({ _id: listingId });
   return foundListing;
@@ -155,6 +197,8 @@ const interested = async (listingId, buyerId) => {
     throw new ForbiddenError(
       "This is your listing! You cannot buy your own listing.",
     );
+  if (foundListing.declinedBy.some((id) => id.toString() === buyerId))
+    throw new ForbiddenError("The owner declined your request.");
 
   foundListing.status = "INTERESTED";
   foundListing.buyer = buyerId;
@@ -165,13 +209,14 @@ const interested = async (listingId, buyerId) => {
   return foundListingAfterSave;
 };
 
+// the owner schedules a pickup, also after the buyer asked for another time
 const suggest = async (listingId, ownerId, body) => {
   const foundListing =
     await Listing.findById(listingId).populate("owner buyer");
 
   if (!foundListing)
     throw new NotFoundError(`listing with id ${listingId} not found`);
-  if (foundListing.status !== "INTERESTED")
+  if (!["INTERESTED", "RESCHEDULED"].includes(foundListing.status))
     throw new BadRequestError("This listing is not available for this action");
   if (foundListing.owner._id.toString() !== ownerId)
     throw new ForbiddenError(
@@ -180,6 +225,7 @@ const suggest = async (listingId, ownerId, body) => {
 
   foundListing.status = "SCHEDULED";
   foundListing.suggestion = body;
+  foundListing.rescheduleReason = undefined;
 
   await foundListing.save();
 
@@ -205,7 +251,8 @@ const agree = async (listingId, buyerId) => {
   return foundListing;
 };
 
-const disagree = async (listingId, buyerId) => {
+// the buyer asks for another pickup time and says why
+const reschedule = async (listingId, buyerId, reason) => {
   const foundListing = await Listing.findById(listingId)
     .populate("owner")
     .populate("buyer");
@@ -214,17 +261,45 @@ const disagree = async (listingId, buyerId) => {
     throw new NotFoundError(`listing with id ${listingId} not found`);
   if (foundListing.status !== "SCHEDULED")
     throw new BadRequestError("This listing is not available for this action");
-  if (foundListing.owner._id.toString() === buyerId)
-    throw new ForbiddenError("This is your listing.");
-  if (foundListing.buyer._id.toString() !== buyerId)
+  if (foundListing.buyer?._id.toString() !== buyerId)
     throw new ForbiddenError("This is not for you.");
+  if (typeof reason !== "string" || !reason.trim())
+    throw new BadRequestError(
+      "Please tell the owner why you need another time.",
+    );
 
-  foundListing.status = "INTERESTED";
-  foundListing.suggestion = null;
+  foundListing.status = "RESCHEDULED";
+  foundListing.rescheduleReason = reason;
   await foundListing.save();
   return foundListing;
 };
 
+// the owner turns down the buyer's request (or reschedule request):
+// the listing is available again for everyone except that buyer
+const decline = async (listingId, ownerId) => {
+  const foundListing = await Listing.findById(listingId)
+    .populate("owner")
+    .populate("buyer");
+
+  if (!foundListing)
+    throw new NotFoundError(`listing with id ${listingId} not found`);
+  if (foundListing.owner._id.toString() !== ownerId)
+    throw new ForbiddenError(
+      "You can only decline requests for your own listing!",
+    );
+  if (!["INTERESTED", "RESCHEDULED"].includes(foundListing.status))
+    throw new BadRequestError("There is no request to decline.");
+
+  foundListing.declinedBy.push(foundListing.buyer._id);
+  foundListing.status = "AVAILABLE";
+  foundListing.buyer = null;
+  foundListing.suggestion = null;
+  foundListing.rescheduleReason = undefined;
+  await foundListing.save();
+  return foundListing;
+};
+
+// the buyer cancels their own request while it is still waiting for the owner
 const reset = async (listingId, userId) => {
   const foundListing = await Listing.findById(listingId)
     .populate("owner")
@@ -232,18 +307,10 @@ const reset = async (listingId, userId) => {
 
   if (!foundListing)
     throw new NotFoundError(`listing with id ${listingId} not found`);
-  if (foundListing.status === "FLUSHED")
-    throw new BadRequestError("This listing has already been flushed!");
-  if (foundListing.status === "AVAILABLE")
-    throw new BadRequestError(
-      `This listing is already at its default setting. Staus: ${foundListing.status}`,
-    );
-  if (
-    foundListing.owner._id.toString() !== userId &&
-    foundListing.buyer._id.toString() !== userId
-  ) {
-    throw new ForbiddenError("Not allowed.");
-  }
+  if (foundListing.status !== "INTERESTED")
+    throw new BadRequestError("Only a pending request can be cancelled.");
+  if (foundListing.buyer?._id.toString() !== userId)
+    throw new ForbiddenError("Only the requester can cancel this request.");
 
   foundListing.status = "AVAILABLE";
   foundListing.suggestion = null;
@@ -281,7 +348,8 @@ module.exports = {
   interested,
   suggest,
   agree,
-  disagree,
+  reschedule,
+  decline,
   reset,
   flush,
 };
