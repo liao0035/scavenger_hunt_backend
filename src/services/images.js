@@ -1,3 +1,4 @@
+const { randomUUID } = require("node:crypto");
 const { Storage } = require("@google-cloud/storage");
 
 const { BadRequestError } = require("../middleware/errors");
@@ -11,12 +12,15 @@ console.log("this is bucket name", bucket.name);
 
 const uploadMany = async (files = []) =>
   Promise.all(
-    files.map(({ originalname, buffer }) => {
-      // Prefix the filename with the current timestamp in milliseconds to allow duplcate file names to be saved.
-      const filename = `${Date.now()}-${originalname}`;
+    files.map(({ mimetype, buffer }) => {
+      // The stored name is "<timestamp>-<uuid>": unique, and the user's own file name
+      // (spaces, symbols, personal words) never reaches the bucket or the url.
+      const filename = `${Date.now()}-${randomUUID()}`;
       const blob = bucket.file(filename);
       const blobStream = blob.createWriteStream({
         resumable: false,
+        // the name has no extension, so tell Cloud Storage what the file is
+        contentType: mimetype,
       });
 
       // write streams emit different events depending on the status of the file.
