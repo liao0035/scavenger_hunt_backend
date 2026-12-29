@@ -520,6 +520,23 @@ describe("listing service", () => {
       assert.equal(result.title, "Test Mug");
     });
 
+    it("gives a guest (no user id) only the public part", async () => {
+      const result = await listingService.getById(idOf(listing), undefined);
+
+      for (const field of [
+        "buyer",
+        "location",
+        "suggestion",
+        "rescheduleReason",
+        "declinedBy",
+      ]) {
+        assert.equal(field in result, false, `${field} should be hidden`);
+      }
+      assert.equal(result.declined, false);
+      assert.equal(result.title, "Test Mug");
+      assert.equal(result.owner.name, "Owner");
+    });
+
     it("tells a declined user that they were declined, and nothing more", async () => {
       const result = await listingService.getById(idOf(listing), idOf(other));
 

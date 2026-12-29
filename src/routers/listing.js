@@ -16,12 +16,15 @@ const router = Router();
 // (a logged-in user is recognised, to hide listings they were declined from)
 router.get("/", optionalAuth, listingController.getAll);
 
+// "/mine" must stay before "/:id", or "mine" would be read as a listing id
+router.get("/mine", isAuthenticated, listingController.getMine);
+
+// Public route: guests can read one listing; the service hides the private part
+// (buyer, location, suggestion...) from anybody who is not the owner or the buyer
+router.get("/:id", optionalAuth, validObjectId, listingController.getById);
+
 // Every route below this line requires a valid token
 router.use(isAuthenticated);
-
-router.get("/mine", listingController.getMine);
-
-router.get("/:id", validObjectId, listingController.getById);
 
 router.post("/", addImages, sanitizeBody, listingController.create);
 router.put(

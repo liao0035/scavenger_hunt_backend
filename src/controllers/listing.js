@@ -48,10 +48,10 @@ const getAll = async (req, res, next) => {
   }
 };
 
-/* GET BY ID: gets a listing by their id */
+/* GET BY ID: gets a listing by their id (a guest has no user, and only sees the public part) */
 const getById = async (req, res, next) => {
   try {
-    const listing = await listingService.getById(req.params.id, req.user.id);
+    const listing = await listingService.getById(req.params.id, req.user?.id);
 
     res.status(200).json({
       data: listing,
